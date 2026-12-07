@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Site Monitor</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; color: #1a1a1a; }
+    h1 { margin-bottom: .2rem; }
+    .muted { color: #666; font-size: .9rem; }
+    form { display: flex; gap: .5rem; margin: 1.2rem 0; flex-wrap: wrap; }
+    input { padding: .5rem; font-size: 1rem; flex: 1; min-width: 180px; }
+    button { padding: .5rem 1rem; font-size: .95rem; cursor: pointer; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: .55rem .4rem; border-bottom: 1px solid #ddd; }
+    tbody tr { cursor: pointer; }
+    tbody tr:hover { background: #f4f6f8; }
+    .badge { padding: .15rem .6rem; border-radius: 999px; font-size: .8rem; font-weight: 600; color: #fff; }
+    .up { background: #1c8c4e; } .down { background: #d92d20; } .unknown { background: #888; }
+    #error { color: #b42318; min-height: 1.2rem; }
+    .chart-box { margin-top: 1.5rem; max-width: 100%; }
+  </style>
+</head>
+<body>
+  <h1>Site Monitor</h1>
+  <div class="muted">Checks every {{ interval }} seconds. Click a row to see its response-time chart.</div>
+
+  <form id="add-form">
+    <input id="name" placeholder="Name (e.g. College website)" required maxlength="100">
+    <input id="url" placeholder="https://example.com" required>
+    <button type="submit">Add site</button>
+    <button type="button" id="check-now">Check now</button>
+  </form>
+  <div id="error"></div>
+
+  <table>
+    <thead><tr><th>Status</th><th>Name</th><th>URL</th><th>Uptime (24h)</th><th>Avg response</th><th></th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+
+  <div class="chart-box">
+    <h3 id="chart-title"></h3>
+    <canvas id="chart" height="110"></canvas>
+  </div>
+
+  <script>
+    let chart = null;
+    const errorBox = document.getElementById("error");
+
+    function cell(text, tag = "td") {
+      const el = document.createElement(tag);
+      el.textContent = text;
+      return el;
+    }
+
+    async function api(path, options) {
+      const resp = await fetch(path, options);
+      if (resp.status === 204) return null;
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || "Request failed");
+      return data;
+    }
+
+    async function loadSites() {
+      const sites = await api("/api/sites");
+      const body = document.getElementById("rows");
+      body.replaceChildren();
+      for (const s of sites) {
+        const tr = document.createElement("tr");
+        const state = s.last ? (s.last.is_up ? "up" : "down") : "unknown";
+
+        const statusTd = document.createElement("td");
+        const badge = document.createElement("span");
+        badge.className = "badge " + state;
+        badge.textContent = state.toUpperCase();
+        statusTd.appendChild(badge);
+
+        tr.append(statusTd, cell(s.name), cell(s.url),
+                  cell(s.uptime_pct === null ? "-" : s.uptime_pct + "%"),
+                  cell(s.avg_response_ms === null ? "-" : s.avg_response_ms + " ms"));
+
+        const delTd = document.createElement("td");
+        const del = document.createElement("button");
+        del.textContent = "Delete";
+        del.onclick = async (e) => {
+          e.stopPropagation();
+          await api("/api/sites/" + s.id, { method: "DELETE" });
+          loadSites();
+        };
+        delTd.appendChild(del);
+        tr.appendChild(delTd);
+        tr.onclick = () => showChart(s);
+        body.appendChild(tr);
+      }
+    }
+
+    async function showChart(site) {
+      const rows = await api("/api/sites/" + site.id + "/history?limit=60");
+      document.getElementById("chart-title").textContent = "Response time: " + site.name;
+      const labels = rows.map(r => new Date(r.checked_at * 1000).toLocaleTimeString());
+      const values = rows.map(r => r.response_ms);
+      if (chart) chart.destroy();
+      chart = new Chart(document.getElementById("chart"), {
+        type: "line",
+        data: { labels, datasets: [{ label: "ms", data: values, tension: 0.25, spanGaps: false }] },
+        options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } },
+      });
+    }
+
+    document.getElementById("add-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errorBox.textContent = "";
+      try {
+        await api("/api/sites", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: document.getElementById("name").value,
+                                 url: document.getElementById("url").value }),
+        });
+        e.target.reset();
+        loadSites();
+      } catch (err) { errorBox.textContent = err.message; }
+    });
+
+    document.getElementById("check-now").onclick = async () => {
+      await api("/api/check-now", { method: "POST" });
+      loadSites();
+    };
+
+    loadSites();
+    setInterval(loadSites, 15000);
+  </script>
+</body>
+</html>
