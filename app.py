@@ -3,11 +3,12 @@
 Run:  python app.py      then open http://127.0.0.1:5000
 Env:  DB_PATH (default monitor.db), CHECK_INTERVAL seconds (default 60)
 """
+import hmac
 import os
 import sqlite3
 from urllib.parse import urlparse
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, Response, jsonify, render_template, request
 
 from monitor import db
 from monitor.checker import check_url
@@ -24,6 +25,30 @@ def create_app(db_path=None, interval=None, start_scheduler=True, checker=check_
     db_path = db_path or os.environ.get("DB_PATH", "monitor.db")
     interval = interval or int(os.environ.get("CHECK_INTERVAL", "60"))
     db.init_db(db_path)
+
+    auth_user = os.environ.get("AUTH_USERNAME")
+    auth_pass = os.environ.get("AUTH_PASSWORD")
+
+    @app.before_request
+    def require_login():
+        if not auth_user or not auth_pass:
+            return None  # auth disabled (local use, tests)
+        if request.path == "/healthz":
+            return None
+        creds = request.authorization
+        if (
+            creds
+            and hmac.compare_digest(creds.username or "", auth_user)
+            and hmac.compare_digest(creds.password or "", auth_pass)
+        ):
+            return None
+        return Response(
+            "Login required", 401, {"WWW-Authenticate": 'Basic realm="Site Monitor"'}
+        )
+
+    @app.get("/healthz")
+    def healthz():
+        return "ok"
 
     if start_scheduler:
         MonitorThread(db_path, interval, checker).start()
